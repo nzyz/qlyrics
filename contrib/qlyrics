@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PID_FILE="${XDG_RUNTIME_DIR:-/tmp}/qlyrics.pid"
+APP="$HOME/projects/qlyrics/qlyrics.py"
+
+if [[ -f "$PID_FILE" ]]; then
+    PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ "$PID" =~ ^[0-9]+$ ]] && kill -0 "$PID" 2>/dev/null; then
+        CMDLINE="$(tr '\0' ' ' < "/proc/$PID/cmdline" 2>/dev/null || true)"
+        if [[ "$CMDLINE" == *"qlyrics.py"* ]]; then
+            kill "$PID" 2>/dev/null || true
+            rm -f "$PID_FILE"
+            exit 0
+        fi
+    fi
+    rm -f "$PID_FILE"
+fi
+
+nohup python3 "$APP" >/dev/null 2>&1 &
+echo "$!" > "$PID_FILE"

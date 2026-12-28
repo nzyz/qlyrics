@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 260" width="960" height="260" role="img" aria-label="qlyrics logo banner">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1c2128"/>
+      <stop offset="55%" stop-color="#22272e"/>
+      <stop offset="100%" stop-color="#2d333b"/>
+    </linearGradient>
+    <linearGradient id="orangeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffa657"/>
+      <stop offset="100%" stop-color="#f0883e"/>
+    </linearGradient>
+    <linearGradient id="glowGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#f0883e" stop-opacity="0.28"/>
+      <stop offset="50%" stop-color="#ffa657" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#f0883e" stop-opacity="0.0"/>
+    </linearGradient>
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Outer rounded card -->
+  <rect x="4" y="4" width="952" height="252" rx="18" fill="url(#bgGrad)" stroke="#444c56" stroke-width="2"/>
+
+  <!-- Subtle orange ambient wash on left -->
+  <rect x="5" y="5" width="460" height="250" rx="17" fill="url(#glowGrad)"/>
+
+  <!-- Subtle equalizer bar silhouette on the right -->
+  <g opacity="0.22" fill="url(#orangeGrad)">
+    <rect x="716" y="138" width="12" height="58" rx="6"/>
+    <rect x="738" y="102" width="12" height="94" rx="6"/>
+    <rect x="760" y="76"  width="12" height="120" rx="6"/>
+    <rect x="782" y="114" width="12" height="82" rx="6"/>
+    <rect x="804" y="64"  width="12" height="132" rx="6"/>
+    <rect x="826" y="96"  width="12" height="100" rx="6"/>
+    <rect x="848" y="124" width="12" height="72" rx="6"/>
+    <rect x="870" y="88"  width="12" height="108" rx="6"/>
+    <rect x="892" y="130" width="12" height="66" rx="6"/>
+    <rect x="914" y="150" width="12" height="46" rx="6"/>
+  </g>
+
+  <!-- Subtle synced-lyric line motif behind right EQ -->
+  <g opacity="0.28">
+    <rect x="716" y="210" width="110" height="5" rx="2.5" fill="#768390"/>
+    <rect x="836" y="210" width="60" height="5" rx="2.5" fill="#ffa657"/>
+    <rect x="716" y="223" width="150" height="4" rx="2" fill="#545d68"/>
+  </g>
+
+  <!-- App icon mark -->
+  <g transform="translate(56, 55)">
+    <rect x="0" y="0" width="150" height="150" rx="30" fill="#2d333b" stroke="#f0883e" stroke-width="2.5"/>
+    <rect x="10" y="10" width="130" height="130" rx="22" fill="#22272e"/>
+
+    <!-- Stylized 'q' note / vinyl glyph + lyric pulse bars -->
+    <circle cx="67" cy="70" r="34" fill="none" stroke="url(#orangeGrad)" stroke-width="10" filter="url(#softGlow)"/>
+    <line x1="99" y1="36" x2="99" y2="116" stroke="url(#orangeGrad)" stroke-width="10" stroke-linecap="round"/>
+
+    <!-- Equalizer / synced-lyric mini bars inside ring -->
+    <rect x="52" y="64" width="6" height="16" rx="3" fill="#cdd9e5"/>
+    <rect x="64" y="54" width="6" height="32" rx="3" fill="#ffa657"/>
+    <rect x="76" y="62" width="6" height="20" rx="3" fill="#cdd9e5"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="238" y="128" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="72" font-weight="700" letter-spacing="-2">
+    <tspan fill="#f0883e">q</tspan><tspan fill="#cdd9e5">lyrics</tspan>
+  </text>
+
+  <!-- Accent divider bar -->
+  <rect x="240" y="146" width="84" height="4" rx="2" fill="url(#orangeGrad)"/>
+
+  <!-- Subtitle -->
+  <text x="240" y="176" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" fill="#909dab">
+    Floating GTK3 synced-lyrics, song chooser &amp; 10-band EQ for Sway
+  </text>
+
+  <!-- Feature pills -->
+  <g transform="translate(240, 196)" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">
+    <rect x="0" y="0" width="66" height="24" rx="12" fill="#2d333b" stroke="#444c56"/>
+    <text x="33" y="16" text-anchor="middle" fill="#ffa657">LRCLIB</text>
+
+    <rect x="76" y="0" width="52" height="24" rx="12" fill="#2d333b" stroke="#444c56"/>
+    <text x="102" y="16" text-anchor="middle" fill="#cdd9e5">MPD</text>
+
+    <rect x="138" y="0" width="76" height="24" rx="12" fill="#2d333b" stroke="#444c56"/>
+    <text x="176" y="16" text-anchor="middle" fill="#cdd9e5">Spotify</text>
+
+    <rect x="224" y="0" width="76" height="24" rx="12" fill="#2d333b" stroke="#444c56"/>
+    <text x="262" y="16" text-anchor="middle" fill="#cdd9e5">MPRIS</text>
+
+    <rect x="310" y="0" width="104" height="24" rx="12" fill="#2d333b" stroke="#444c56"/>
+    <text x="362" y="16" text-anchor="middle" fill="#ffa657">PipeWire EQ</text>
+  </g>
+</svg>
