@@ -962,6 +962,14 @@ class QLyricsWindow(Gtk.Window):
             tip = self._shuffle_tooltip_override
         self._shuffle_btn.set_tooltip_text(tip)
 
+    def _reset_shuffle_state(self) -> None:
+        self._shuffle_gen += 1
+        self._shuffle_mode = "off"
+        self._can_smart_shuffle = False
+        self._shuffle_poll_counter = 0
+        self._shuffle_tooltip_override = ""
+        self._update_shuffle_ui()
+
     def _on_shuffle_clicked(self, *_args) -> None:
         self._shuffle_gen += 1
         gen = self._shuffle_gen
@@ -976,11 +984,11 @@ class QLyricsWindow(Gtk.Window):
             if source == "mpd":
                 ok = self._mpd.set_random(target != "off")
                 if not ok:
-                    GLib.idle_add(self._apply_shuffle_reply, gen, {"ok": False}, source)
+                    GLib.idle_add(self._apply_shuffle_reply, gen, {"ok": False}, source, player)
             elif source == "mpris" and player == "spotify":
                 if self._spotify.is_connected():
                     res = self._spotify.set_shuffle_mode(target)
-                    GLib.idle_add(self._apply_shuffle_reply, gen, res, source)
+                    GLib.idle_add(self._apply_shuffle_reply, gen, res, source, player)
                 else:
                     run_playerctl("shuffle", "On" if target != "off" else "Off")
             else:
@@ -988,8 +996,12 @@ class QLyricsWindow(Gtk.Window):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_shuffle_reply(self, gen: int, res: dict, source: str) -> bool:
-        if gen != self._shuffle_gen or not res.get("ok"):
+    def _apply_shuffle_reply(self, gen: int, res: dict, source: str, player: str = "") -> bool:
+        if (
+            gen != self._shuffle_gen
+            or not res.get("ok")
+            or (source, player) != (self._active_source, self._active_player)
+        ):
             return False
         mode = res.get("mode")
         if mode in ("off", "shuffle", "smart"):
@@ -1023,7 +1035,11 @@ class QLyricsWindow(Gtk.Window):
         return False
 
     def _on_spotify_shuffle_polled(self, gen: int, res: dict) -> bool:
-        if gen != self._shuffle_gen or not res.get("ok"):
+        if (
+            gen != self._shuffle_gen
+            or not res.get("ok")
+            or (self._active_source, self._active_player) != ("mpris", "spotify")
+        ):
             return False
         mode = res.get("mode")
         can_smart = bool(res.get("can_smart"))
@@ -2086,15 +2102,15 @@ class QLyricsWindow(Gtk.Window):
                 self._play_btn.set_label("󰐊")
                 self._progress.set_range(0, 1)
                 self._progress.set_value(0)
-                self._shuffle_mode = "off"
-                self._can_smart_shuffle = False
-                self._shuffle_tooltip_override = ""
-                self._update_shuffle_ui()
+                self._reset_shuffle_state()
                 self._show_status("Nothing playing")
             return True
 
+        prev_identity = (self._active_source, self._active_player)
         self._active_source = state["source"]
         self._active_player = state.get("player", "")
+        if (self._active_source, self._active_player) != prev_identity:
+            self._reset_shuffle_state()
         self._current_mpd_file = state["file"] if state["source"] == "mpd" else ""
         self._current_spotify_uri = state.get("spotify_uri", "") if state["source"] == "mpris" else ""
         status = state["status"]

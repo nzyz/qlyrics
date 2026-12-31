@@ -416,11 +416,14 @@
       const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
       const ctxPlayer = api && api._contextPlayer;
       if (ctxPlayer && typeof ctxPlayer.setOptions === "function") {
-        await ctxPlayer.setOptions({
+        const res = await ctxPlayer.setOptions({
           shufflingContext: { value: target !== "off" },
           modes: { context_enhancement: target === "smart" ? "RECOMMENDATION" : "NONE" },
         });
-        const isCollection = /^spotify:(?:user:[^:]+:)?collection$/.test(contextUri) || contextUri === "spotify:playlist:37i9dQZF1F5p3rmiWPIYgZ";
+        if (res && typeof res.error === "number" && res.error !== 0) {
+          throw new Error(`setOptions failed: ${res.error} ${res.reasons || ""}`);
+        }
+        const isCollection = /^spotify:(?:user:[^:]+:)?collection(?::tracks)?$/.test(contextUri) || contextUri === "spotify:playlist:37i9dQZF1F5p3rmiWPIYgZ";
         if (isCollection && typeof api.updateContext === "function" && (target === "smart" || (current && current.mode === "smart"))) {
           try {
             const url = target === "smart"
