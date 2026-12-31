@@ -447,6 +447,76 @@
     };
   }
 
+  async function cmdGetQueue() {
+    const q = Spicetify.Queue;
+    const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+    const state = api && (api._state || (typeof api.getState === "function" ? api.getState() : null));
+    const rawList = (q && Array.isArray(q.nextTracks) && q.nextTracks)
+      || (state && Array.isArray(state.nextTracks) && state.nextTracks)
+      || [];
+    const tracks = [];
+    for (const item of rawList) {
+      if (!item || tracks.length >= 50) continue;
+      const t = item.contextTrack || item;
+      const meta = t.metadata || item.metadata || {};
+      const uri = t.uri || "";
+      const title = meta.title || t.name || "";
+      if (!uri || !title) continue;
+      const artist = meta.artist_name || meta.artist || t.artist || "";
+      const album = meta.album_title || meta.album || t.album || "";
+      const isRec = meta.is_recommendation === true || meta.is_recommendation === "true";
+      const isQueued = item.provider === "queue" || meta.is_queued === true || meta.is_queued === "true";
+      tracks.push({
+        uri,
+        uid: t.uid || item.uid || "",
+        title,
+        artist,
+        album,
+        is_recommendation: isRec,
+        is_queued: isQueued,
+      });
+    }
+    return { ok: true, tracks };
+  }
+
+  async function cmdPlayQueueItem(payload) {
+    const uri = payload && payload.uri;
+    const uid = (payload && payload.uid) || "";
+    if (!uri) return { ok: false, error: "Missing uri" };
+    const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+    if (api && typeof api.skipToNext === "function") {
+      try {
+        await api.skipToNext({ uri, uid });
+        return { ok: true };
+      } catch (_e) {}
+    }
+    if (api && typeof api.skipTo === "function") {
+      try {
+        await api.skipTo({ uri, uid });
+        return { ok: true };
+      } catch (_e) {}
+    }
+    await Spicetify.Player.playUri(uri);
+    return { ok: true };
+  }
+
+  async function cmdRemoveQueueItem(payload) {
+    const uri = payload && payload.uri;
+    const uid = (payload && payload.uid) || "";
+    if (!uri) return { ok: false, error: "Missing uri" };
+    const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+    const items = [{ uri, uid }];
+    if (api && typeof api.removeFromQueue === "function") {
+      await api.removeFromQueue(items);
+      return { ok: true };
+    }
+    if (typeof Spicetify.removeFromQueue === "function") {
+      await Spicetify.removeFromQueue(items);
+      return { ok: true };
+    }
+    return { ok: false, error: "removeFromQueue unavailable" };
+  }
+
   async function cmdDebug() {
     const gqlKeys = (Spicetify.GraphQL && Spicetify.GraphQL.Definitions)
       ? Object.keys(Spicetify.GraphQL.Definitions).filter((k) => /search/i.test(k))
@@ -468,6 +538,9 @@
     play_playlist: cmdPlayPlaylist,
     get_shuffle_state: cmdGetShuffleState,
     set_shuffle_mode: cmdSetShuffleMode,
+    get_queue: cmdGetQueue,
+    play_queue_item: cmdPlayQueueItem,
+    remove_queue_item: cmdRemoveQueueItem,
   };
 
   async function loop() {

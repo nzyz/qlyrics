@@ -221,3 +221,16 @@ class SpotifyBridge:
         if mode not in ("off", "shuffle", "smart"):
             return {"ok": False, "error": f"Invalid shuffle mode: {mode}"}
         return self._call("set_shuffle_mode", {"mode": mode})
+
+    def get_queue(self) -> dict:
+        return self._call("get_queue")
+
+    def play_queue_item(self, uri: str, uid: str = "") -> dict:
+        if not uri:
+            return {"ok": False, "error": "Missing uri"}
+        return self._call("play_queue_item", {"uri": uri, "uid": uid})
+
+    def remove_queue_item(self, uri: str, uid: str = "") -> dict:
+        if not uri:
+            return {"ok": False, "error": "Missing uri"}
+        return self._call("remove_queue_item", {"uri": uri, "uid": uid})
