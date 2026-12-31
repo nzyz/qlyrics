@@ -899,7 +899,7 @@ class QLyricsWindow(Gtk.Window):
 
         queue_scroll = Gtk.ScrolledWindow()
         queue_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        queue_scroll.set_min_content_height(130)
+        queue_scroll.set_min_content_height(0)
         queue_scroll.set_max_content_height(145)
         queue_scroll.set_propagate_natural_height(True)
         queue_scroll.get_style_context().add_class("qlyrics-queue-scroll")
@@ -1239,11 +1239,19 @@ class QLyricsWindow(Gtk.Window):
     ) -> bool:
         if gen != self._queue_gen or (source, player) != (self._active_source, self._active_player):
             return False
-        self._queue_items = list(items)
+        new_items = list(items)
+        new_loaded = not error_msg
+        changed = (
+            new_items != self._queue_items
+            or error_msg != self._queue_error
+            or new_loaded != self._queue_loaded
+        )
+        self._queue_items = new_items
         self._queue_error = error_msg
-        self._queue_loaded = not error_msg
+        self._queue_loaded = new_loaded
         self._update_queue_bar_label()
-        self._render_queue()
+        if changed:
+            self._render_queue()
         return False
 
     def _render_queue(self) -> None:
@@ -1332,7 +1340,7 @@ class QLyricsWindow(Gtk.Window):
             elif source == "mpris" and player == "spotify":
                 self._spotify.play_queue_item(item.get("uri", ""), item.get("uid", ""))
             GLib.idle_add(self._refresh_queue_async)
-            GLib.idle_add(self._tick)
+            GLib.idle_add(self._tick_once)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -2387,6 +2395,10 @@ class QLyricsWindow(Gtk.Window):
         self._render_lyrics(data)
         return False
 
+    def _tick_once(self) -> bool:
+        self._tick()
+        return False
+
     def _tick(self) -> bool:
         self._sync_volume_ui()
         state = self._current_state()
@@ -2408,6 +2420,9 @@ class QLyricsWindow(Gtk.Window):
                 self._progress.set_value(0)
                 self._reset_shuffle_state()
                 self._reset_queue_state()
+                if self._queue_open:
+                    self._queue_error = "Nothing playing"
+                    self._render_queue()
                 self._show_status("Nothing playing")
             return True
 
@@ -2447,12 +2462,6 @@ class QLyricsWindow(Gtk.Window):
             if self._queue_open:
                 self._queue_poll_counter = 0
                 self._refresh_queue_async()
-
-        if self._queue_open:
-            self._queue_poll_counter += 1
-            if self._queue_poll_counter >= 12:
-                self._queue_poll_counter = 0
-                self._refresh_queue_async()
             self._title_lbl.set_text(state["title"])
             sub_parts = [p for p in (state["artist"], state["album"]) if p]
             if state["source"] == "mpd":
@@ -2463,6 +2472,12 @@ class QLyricsWindow(Gtk.Window):
             self._art_stack.set_visible_child_name("fallback")
             self._show_status("Loading lyrics…")
             self._start_track_fetch(state, self._generation)
+
+        if self._queue_open:
+            self._queue_poll_counter += 1
+            if self._queue_poll_counter >= 12:
+                self._queue_poll_counter = 0
+                self._refresh_queue_async()
 
         self._duration = state["duration"]
         pos = state["position"]

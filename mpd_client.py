@@ -94,13 +94,15 @@ def parse_playlists(raw: str) -> list[str]:
     return sorted(names, key=str.lower)
 
 
-def parse_queue(playlistinfo_raw: str, current_pos: int | None) -> list[dict]:
+def parse_queue(playlistinfo_raw: str, current_pos: int | None, limit: int = 50) -> list[dict]:
     """Parse MPD `playlistinfo` output into upcoming queue items preserving Pos."""
     items: list[dict] = []
     current: dict[str, str] | None = None
     idx = 0
 
     def flush(entry: dict[str, str], fallback_pos: int) -> None:
+        if len(items) >= limit:
+            return
         track = _finalize_track(entry)
         try:
             pos = int(entry["Pos"]) if "Pos" in entry else fallback_pos
@@ -264,7 +266,11 @@ class MPDClient:
                     current_pos = int(song_raw) if song_raw is not None else None
                 except ValueError:
                     current_pos = None
-                sock.sendall(b"playlistinfo\n")
+                if current_pos is not None:
+                    cmd = f"playlistinfo {current_pos + 1}:{current_pos + 51}\n".encode("utf-8")
+                else:
+                    cmd = b"playlistinfo 0:50\n"
+                sock.sendall(cmd)
                 pl_raw = self._recv_until_ok(sock).decode("utf-8", errors="replace")
                 if pl_raw.startswith("ACK "):
                     return []

@@ -139,6 +139,16 @@ class TestMPDClient(unittest.TestCase):
         items = mpd_client.parse_queue(raw, 0)
         self.assertEqual([(t["title"], t["pos"]) for t in items], [("Beta", 1)])
 
+    def test_parse_queue_caps_at_50_items(self):
+        lines = []
+        for i in range(70):
+            lines.extend([f"file: a/{i:02d}.flac", f"Title: T{i}", f"Pos: {i}"])
+        lines.append("OK")
+        items = mpd_client.parse_queue("\n".join(lines), 0)
+        self.assertEqual(len(items), 50)
+        self.assertEqual(items[0]["pos"], 1)
+        self.assertEqual(items[-1]["pos"], 50)
+
     def test_play_and_remove_queue_pos(self):
         client = mpd_client.MPDClient()
         sent = []

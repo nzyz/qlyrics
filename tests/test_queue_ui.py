@@ -83,6 +83,113 @@ class TestQueueUI(unittest.TestCase):
         self.assertEqual(win._queue_bar.label, "▸ Up Next (2)")
         self.assertEqual(win._render_calls, 1)
 
+        # Identical reply does not rebuild rows redundantly
+        win._on_queue_loaded(5, "mpris", "spotify", list(sample))
+        self.assertEqual(win._render_calls, 1)
+
+    def test_tick_updates_track_when_queue_closed_and_does_not_refetch_when_open(self):
+        class _DummyLabel:
+            def __init__(self):
+                self.text = ""
+
+            def set_text(self, text):
+                self.text = text
+
+            def set_label(self, text):
+                self.text = text
+
+        class _DummyStack:
+            def set_visible_child_name(self, _name):
+                pass
+
+        class _DummyProgress:
+            def set_range(self, _lo, _hi):
+                pass
+
+            def set_value(self, _v):
+                pass
+
+        win = self._make_window()
+        win._sync_volume_ui = lambda: None
+        win._track_key = None
+        win._generation = 0
+        win._seeking = False
+        win._title_lbl = _DummyLabel()
+        win._subtitle_lbl = _DummyLabel()
+        win._art_stack = _DummyStack()
+        win._elapsed_lbl = _DummyLabel()
+        win._total_lbl = _DummyLabel()
+        win._play_btn = _DummyLabel()
+        win._progress = _DummyProgress()
+        win._show_status = lambda _msg: None
+        win._update_active_line = lambda _pos: None
+        win._reset_shuffle_state = lambda: None
+        win._poll_spotify_shuffle_async = lambda: None
+        win._refresh_queue_async = lambda: None
+        win._shuffle_mode = "off"
+        win._can_smart_shuffle = False
+        win._shuffle_poll_counter = 0
+        fetches = []
+        win._start_track_fetch = lambda st, gen: fetches.append((st["title"], gen))
+        sample_state = {
+            "source": "mpris",
+            "player": "spotify",
+            "status": "Playing",
+            "artist": "Art",
+            "title": "Song 1",
+            "album": "Alb",
+            "duration": 180.0,
+            "position": 10.0,
+            "file": "",
+            "spotify_uri": "spotify:track:1",
+        }
+        win._current_state = lambda: sample_state
+
+        # Drawer closed: track info MUST still update
+        win._queue_open = False
+        win._tick()
+        self.assertEqual(win._title_lbl.text, "Song 1")
+        self.assertEqual(len(fetches), 1)
+
+        # Drawer open on same track: MUST NOT refetch every tick
+        win._queue_open = True
+        win._tick()
+        win._tick()
+        self.assertEqual(len(fetches), 1)
+
+        # Stopping while drawer is open must show "Nothing playing", not "Loading queue…"
+        win._current_state = lambda: None
+        win._tick()
+        self.assertEqual(win._queue_error, "Nothing playing")
+
+    def test_tick_once_returns_false(self):
+        win = self._make_window()
+        calls = []
+        win._tick = lambda: (calls.append(1), True)[1]
+        self.assertFalse(win._tick_once())
+        self.assertEqual(calls, [1])
+
+    def test_play_queue_entry_schedules_tick_once_not_tick(self):
+        import qlyrics
+
+        win = self._make_window()
+        win._active_source = "mpd"
+        win._mpd = type("M", (), {"play_queue_pos": lambda _self, _pos: True})()
+        scheduled = []
+        orig_idle_add = qlyrics.GLib.idle_add
+        qlyrics.GLib.idle_add = lambda fn, *args: scheduled.append(fn)
+        try:
+            win._play_queue_entry({"pos": 1})
+            import time
+            for _ in range(20):
+                if len(scheduled) >= 2:
+                    break
+                time.sleep(0.01)
+        finally:
+            qlyrics.GLib.idle_add = orig_idle_add
+        self.assertIn(win._tick_once, scheduled)
+        self.assertNotIn(win._tick, scheduled)
+
 
 if __name__ == "__main__":
     unittest.main()
