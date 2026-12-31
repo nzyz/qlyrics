@@ -400,6 +400,66 @@ scale.qlyrics-progress slider {
 .qlyrics-ctrl-smart {
     color: #ffa657;
 }
+
+.qlyrics-queue-bar {
+    background-color: #2d333b;
+    color: #909dab;
+    border: none;
+    border-top: 1px solid #444c56;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 3px 12px;
+    min-width: 0;
+    min-height: 0;
+    font-size: 10px;
+}
+
+.qlyrics-queue-bar:hover {
+    color: #ffa657;
+}
+
+.qlyrics-queue-scroll {
+    background-color: #22272e;
+    border-top: 1px solid #373e47;
+}
+
+.qlyrics-queue-list {
+    padding: 2px 0;
+}
+
+.qlyrics-queue-row {
+    padding: 3px 8px 3px 12px;
+}
+
+.qlyrics-queue-row:hover {
+    background-color: #2d333b;
+}
+
+.qlyrics-queue-title {
+    color: #cdd9e5;
+    font-size: 11px;
+}
+
+.qlyrics-queue-artist {
+    color: #768390;
+    font-size: 10px;
+}
+
+.qlyrics-queue-rec {
+    color: #ffa657;
+    font-size: 10px;
+}
+
+.qlyrics-queue-queued {
+    color: #f0883e;
+    font-size: 10px;
+}
+
+.qlyrics-queue-empty {
+    color: #768390;
+    font-size: 10px;
+    padding: 12px 10px;
+}
 """
 
 SEP = "\x1f"
@@ -544,6 +604,13 @@ class QLyricsWindow(Gtk.Window):
         self._shuffle_poll_inflight = False
         self._shuffle_poll_counter = 0
         self._shuffle_tooltip_override = ""
+        self._queue_open = False
+        self._queue_items: list[dict] = []
+        self._queue_loaded = False
+        self._queue_gen = 0
+        self._queue_poll_inflight = False
+        self._queue_poll_counter = 0
+        self._queue_error = ""
 
         self._build_ui()
         self.connect("key-press-event", self._on_key_press)
@@ -810,6 +877,38 @@ class QLyricsWindow(Gtk.Window):
         footer.get_style_context().add_class("qlyrics-footer")
         root.pack_end(footer, False, False, 0)
 
+        # Retractable Up Next queue drawer (immediately above footer)
+        queue_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root.pack_end(queue_box, False, False, 0)
+
+        self._queue_bar = Gtk.Button(label="▸ Up Next")
+        self._queue_bar.set_can_focus(False)
+        self._queue_bar.get_style_context().add_class("qlyrics-queue-bar")
+        bar_child = self._queue_bar.get_child()
+        if isinstance(bar_child, Gtk.Label):
+            bar_child.set_xalign(0)
+        self._queue_bar.connect("clicked", self._toggle_queue)
+        self._queue_bar.set_tooltip_text("Toggle queue (u)")
+        queue_box.pack_start(self._queue_bar, False, False, 0)
+
+        self._queue_revealer = Gtk.Revealer()
+        self._queue_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
+        self._queue_revealer.set_transition_duration(180)
+        self._queue_revealer.set_reveal_child(False)
+        queue_box.pack_start(self._queue_revealer, False, False, 0)
+
+        queue_scroll = Gtk.ScrolledWindow()
+        queue_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        queue_scroll.set_min_content_height(130)
+        queue_scroll.set_max_content_height(145)
+        queue_scroll.set_propagate_natural_height(True)
+        queue_scroll.get_style_context().add_class("qlyrics-queue-scroll")
+        self._queue_revealer.add(queue_scroll)
+
+        self._queue_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._queue_list.get_style_context().add_class("qlyrics-queue-list")
+        queue_scroll.add(self._queue_list)
+
         self._progress = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 0.5)
         self._progress.set_draw_value(False)
         self._progress.set_can_focus(False)
@@ -1053,6 +1152,208 @@ class QLyricsWindow(Gtk.Window):
             self._shuffle_tooltip_override = ""
             self._update_shuffle_ui()
         return False
+
+    # --- Retractable queue drawer ---
+
+    def _update_queue_bar_label(self) -> None:
+        arrow = "▾" if self._queue_open else "▸"
+        suffix = f" ({len(self._queue_items)})" if self._queue_loaded else ""
+        self._queue_bar.set_label(f"{arrow} Up Next{suffix}")
+
+    def _reset_queue_state(self) -> None:
+        self._queue_gen += 1
+        self._queue_items = []
+        self._queue_loaded = False
+        self._queue_poll_counter = 0
+        self._queue_error = ""
+        self._update_queue_bar_label()
+        self._render_queue()
+
+    def _toggle_queue(self, *_args) -> None:
+        self._queue_open = not self._queue_open
+        self._queue_revealer.set_reveal_child(self._queue_open)
+        self._update_queue_bar_label()
+        if self._queue_open:
+            self._render_queue()
+            self._refresh_queue_async()
+
+    def _refresh_queue_async(self) -> None:
+        if self._queue_poll_inflight:
+            return
+        if self._track_key is None:
+            self._queue_error = "Nothing playing"
+            self._queue_items = []
+            self._queue_loaded = False
+            self._update_queue_bar_label()
+            self._render_queue()
+            return
+        source = self._active_source
+        player = self._active_player
+        if source == "mpris" and player == "spotify" and not self._spotify.is_connected():
+            self._queue_error = "Spotify bridge offline"
+            self._queue_items = []
+            self._queue_loaded = False
+            self._update_queue_bar_label()
+            self._render_queue()
+            return
+        if source != "mpd" and not (source == "mpris" and player == "spotify"):
+            self._queue_error = "Queue unavailable for this player"
+            self._queue_items = []
+            self._queue_loaded = False
+            self._update_queue_bar_label()
+            self._render_queue()
+            return
+
+        self._queue_poll_inflight = True
+        gen = self._queue_gen
+
+        def worker() -> None:
+            try:
+                if source == "mpd":
+                    items = self._mpd.get_queue()
+                    GLib.idle_add(self._on_queue_loaded, gen, source, player, items, "")
+                else:
+                    res = self._spotify.get_queue()
+                    if res.get("ok"):
+                        GLib.idle_add(self._on_queue_loaded, gen, source, player, res.get("tracks", []), "")
+                    else:
+                        GLib.idle_add(
+                            self._on_queue_loaded,
+                            gen,
+                            source,
+                            player,
+                            [],
+                            res.get("error", "Could not load queue"),
+                        )
+            finally:
+                GLib.idle_add(self._clear_queue_poll_flag)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _clear_queue_poll_flag(self) -> bool:
+        self._queue_poll_inflight = False
+        return False
+
+    def _on_queue_loaded(
+        self, gen: int, source: str, player: str, items: list[dict], error_msg: str = ""
+    ) -> bool:
+        if gen != self._queue_gen or (source, player) != (self._active_source, self._active_player):
+            return False
+        self._queue_items = list(items)
+        self._queue_error = error_msg
+        self._queue_loaded = not error_msg
+        self._update_queue_bar_label()
+        self._render_queue()
+        return False
+
+    def _render_queue(self) -> None:
+        for child in self._queue_list.get_children():
+            self._queue_list.remove(child)
+        if self._queue_error:
+            lbl = Gtk.Label(label=self._queue_error)
+            lbl.set_xalign(0)
+            lbl.get_style_context().add_class("qlyrics-queue-empty")
+            self._queue_list.pack_start(lbl, False, False, 0)
+            self._queue_list.show_all()
+            return
+        if not self._queue_items:
+            msg = "Loading queue…" if not self._queue_loaded else "Queue empty"
+            lbl = Gtk.Label(label=msg)
+            lbl.set_xalign(0)
+            lbl.get_style_context().add_class("qlyrics-queue-empty")
+            self._queue_list.pack_start(lbl, False, False, 0)
+            self._queue_list.show_all()
+            return
+
+        for item in self._queue_items:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row.get_style_context().add_class("qlyrics-queue-row")
+
+            ev = Gtk.EventBox()
+            ev.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            ev.connect("button-press-event", self._make_play_queue_handler(item))
+
+            info = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            title_lbl = Gtk.Label(label=item.get("title") or "Untitled")
+            title_lbl.set_xalign(0)
+            title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            title_lbl.get_style_context().add_class("qlyrics-queue-title")
+            info.pack_start(title_lbl, False, True, 0)
+
+            artist = item.get("artist") or ""
+            if artist:
+                art_lbl = Gtk.Label(label=f"· {artist}")
+                art_lbl.set_xalign(0)
+                art_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                art_lbl.get_style_context().add_class("qlyrics-queue-artist")
+                info.pack_start(art_lbl, True, True, 0)
+
+            ev.add(info)
+            row.pack_start(ev, True, True, 0)
+
+            if item.get("is_recommendation"):
+                rec_lbl = Gtk.Label(label="󰓎")
+                rec_lbl.set_tooltip_text("Smart Shuffle recommendation")
+                rec_lbl.get_style_context().add_class("qlyrics-queue-rec")
+                row.pack_start(rec_lbl, False, False, 0)
+            elif item.get("is_queued"):
+                q_lbl = Gtk.Label(label="󰐑")
+                q_lbl.set_tooltip_text("Added to queue")
+                q_lbl.get_style_context().add_class("qlyrics-queue-queued")
+                row.pack_start(q_lbl, False, False, 0)
+
+            del_btn = Gtk.Button(label="×")
+            del_btn.set_tooltip_text("Remove from queue")
+            del_btn.set_can_focus(False)
+            del_btn.get_style_context().add_class("qlyrics-row-btn")
+            del_btn.get_style_context().add_class("qlyrics-row-del")
+            del_btn.connect("clicked", self._make_remove_queue_handler(item))
+            row.pack_end(del_btn, False, False, 0)
+
+            self._queue_list.pack_start(row, False, False, 0)
+        self._queue_list.show_all()
+
+    def _make_play_queue_handler(self, item: dict):
+        def handler(_widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
+            if event.button == 1:
+                self._play_queue_entry(item)
+                return True
+            return False
+        return handler
+
+    def _play_queue_entry(self, item: dict) -> None:
+        source = self._active_source
+        player = self._active_player
+        self._queue_gen += 1
+
+        def worker() -> None:
+            if source == "mpd":
+                self._mpd.play_queue_pos(int(item.get("pos", -1)))
+            elif source == "mpris" and player == "spotify":
+                self._spotify.play_queue_item(item.get("uri", ""), item.get("uid", ""))
+            GLib.idle_add(self._refresh_queue_async)
+            GLib.idle_add(self._tick)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _make_remove_queue_handler(self, item: dict):
+        def handler(*_args) -> None:
+            self._remove_queue_entry(item)
+        return handler
+
+    def _remove_queue_entry(self, item: dict) -> None:
+        source = self._active_source
+        player = self._active_player
+        self._queue_gen += 1
+
+        def worker() -> None:
+            if source == "mpd":
+                self._mpd.remove_queue_pos(int(item.get("pos", -1)))
+            elif source == "mpris" and player == "spotify":
+                self._spotify.remove_queue_item(item.get("uri", ""), item.get("uid", ""))
+            GLib.idle_add(self._refresh_queue_async)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     # --- Page switching & song chooser ---
 
@@ -1835,6 +2136,9 @@ class QLyricsWindow(Gtk.Window):
         if event.keyval in (Gdk.KEY_e, Gdk.KEY_E):
             self._toggle_page("eq")
             return True
+        if event.keyval in (Gdk.KEY_u, Gdk.KEY_U):
+            self._toggle_queue()
+            return True
         if event.keyval in (Gdk.KEY_q, Gdk.KEY_Q):
             self.destroy()
             return True
@@ -2103,6 +2407,7 @@ class QLyricsWindow(Gtk.Window):
                 self._progress.set_range(0, 1)
                 self._progress.set_value(0)
                 self._reset_shuffle_state()
+                self._reset_queue_state()
                 self._show_status("Nothing playing")
             return True
 
@@ -2111,6 +2416,9 @@ class QLyricsWindow(Gtk.Window):
         self._active_player = state.get("player", "")
         if (self._active_source, self._active_player) != prev_identity:
             self._reset_shuffle_state()
+            self._reset_queue_state()
+            if self._queue_open:
+                self._refresh_queue_async()
         self._current_mpd_file = state["file"] if state["source"] == "mpd" else ""
         self._current_spotify_uri = state.get("spotify_uri", "") if state["source"] == "mpris" else ""
         status = state["status"]
@@ -2136,6 +2444,15 @@ class QLyricsWindow(Gtk.Window):
             self._shuffle_poll_counter = 0
             if self._active_source == "mpris" and self._active_player == "spotify":
                 self._poll_spotify_shuffle_async()
+            if self._queue_open:
+                self._queue_poll_counter = 0
+                self._refresh_queue_async()
+
+        if self._queue_open:
+            self._queue_poll_counter += 1
+            if self._queue_poll_counter >= 12:
+                self._queue_poll_counter = 0
+                self._refresh_queue_async()
             self._title_lbl.set_text(state["title"])
             sub_parts = [p for p in (state["artist"], state["album"]) if p]
             if state["source"] == "mpd":
