@@ -118,6 +118,37 @@ class TestMPDClient(unittest.TestCase):
         client.command = lambda *args: None
         self.assertFalse(client.set_random(False))
 
+    def test_parse_queue_filters_upcoming_and_preserves_pos(self):
+        raw = "\n".join([
+            "file: a/01.flac", "Title: One", "Artist: A", "Pos: 0",
+            "file: a/02.flac", "Title: Two", "Artist: A", "Pos: 1",
+            "file: a/03.flac", "Title: Three", "Artist: A", "Pos: 2",
+            "OK",
+        ])
+        upcoming = mpd_client.parse_queue(raw, 0)
+        self.assertEqual([t["title"] for t in upcoming], ["Two", "Three"])
+        self.assertEqual([t["pos"] for t in upcoming], [1, 2])
+        self.assertFalse(upcoming[0]["is_recommendation"])
+        self.assertFalse(upcoming[0]["is_queued"])
+        self.assertEqual(mpd_client.parse_queue(raw, 2), [])
+        all_items = mpd_client.parse_queue(raw, None)
+        self.assertEqual([t["pos"] for t in all_items], [0, 1, 2])
+
+    def test_parse_queue_falls_back_to_index_without_pos(self):
+        raw = "file: x/01.mp3\nTitle: Alpha\nfile: x/02.mp3\nTitle: Beta\nOK\n"
+        items = mpd_client.parse_queue(raw, 0)
+        self.assertEqual([(t["title"], t["pos"]) for t in items], [("Beta", 1)])
+
+    def test_play_and_remove_queue_pos(self):
+        client = mpd_client.MPDClient()
+        sent = []
+        client.command = lambda *args: (sent.append(args), "OK\n")[1]
+        self.assertTrue(client.play_queue_pos(3))
+        self.assertTrue(client.remove_queue_pos(2))
+        self.assertFalse(client.play_queue_pos(-1))
+        self.assertFalse(client.remove_queue_pos(-1))
+        self.assertEqual(sent, [("play 3",), ("delete 2",)])
+
 
 if __name__ == "__main__":
     unittest.main()
