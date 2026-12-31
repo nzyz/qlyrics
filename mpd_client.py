@@ -94,6 +94,40 @@ def parse_playlists(raw: str) -> list[str]:
     return sorted(names, key=str.lower)
 
 
+def parse_queue(playlistinfo_raw: str, current_pos: int | None, limit: int = 50) -> list[dict]:
+    """Parse MPD `playlistinfo` output into upcoming queue items preserving Pos."""
+    items: list[dict] = []
+    current: dict[str, str] | None = None
+    idx = 0
+
+    def flush(entry: dict[str, str], fallback_pos: int) -> None:
+        if len(items) >= limit:
+            return
+        track = _finalize_track(entry)
+        try:
+            pos = int(entry["Pos"]) if "Pos" in entry else fallback_pos
+        except ValueError:
+            pos = fallback_pos
+        if current_pos is not None and pos <= current_pos:
+            return
+        track["pos"] = pos
+        track["is_recommendation"] = False
+        track["is_queued"] = False
+        items.append(track)
+
+    for key, val in _parse_kv(playlistinfo_raw):
+        if key == "file":
+            if current is not None:
+                flush(current, idx)
+                idx += 1
+            current = {"file": val}
+        elif current is not None:
+            current[key] = val
+    if current is not None:
+        flush(current, idx)
+    return items
+
+
 def album_queue_for(tracks: list[dict], target_file: str) -> tuple[list[str], int]:
     """Return all tracks sharing target_file's directory and the index of target_file."""
     target_dir = str(PurePosixPath(target_file).parent)
@@ -135,6 +169,7 @@ def parse_state(status_raw: str, song_raw: str) -> dict | None:
         "art_url": "",
         "file": fpath,
         "source": "mpd",
+        "random": status_map.get("random") == "1",
     }
 
 
@@ -214,6 +249,45 @@ class MPDClient:
         cmds.append(f"play {idx}")
         cmds.append("command_list_end")
         resp = self.command(*cmds)
+        return resp is not None and not resp.startswith("ACK ")
+
+    def set_random(self, enabled: bool) -> bool:
+        resp = self.command(f"random {1 if enabled else 0}")
+        return resp is not None and not resp.startswith("ACK ")
+
+    def get_queue(self) -> list[dict]:
+        try:
+            with self._connect() as sock:
+                sock.sendall(b"status\n")
+                status_raw = self._recv_until_ok(sock).decode("utf-8", errors="replace")
+                status_map = dict(_parse_kv(status_raw))
+                song_raw = status_map.get("song")
+                try:
+                    current_pos = int(song_raw) if song_raw is not None else None
+                except ValueError:
+                    current_pos = None
+                if current_pos is not None:
+                    cmd = f"playlistinfo {current_pos + 1}:{current_pos + 51}\n".encode("utf-8")
+                else:
+                    cmd = b"playlistinfo 0:50\n"
+                sock.sendall(cmd)
+                pl_raw = self._recv_until_ok(sock).decode("utf-8", errors="replace")
+                if pl_raw.startswith("ACK "):
+                    return []
+                return parse_queue(pl_raw, current_pos)
+        except OSError:
+            return []
+
+    def play_queue_pos(self, pos: int) -> bool:
+        if pos < 0:
+            return False
+        resp = self.command(f"play {pos}")
+        return resp is not None and not resp.startswith("ACK ")
+
+    def remove_queue_pos(self, pos: int) -> bool:
+        if pos < 0:
+            return False
+        resp = self.command(f"delete {pos}")
         return resp is not None and not resp.startswith("ACK ")
 
     def list_playlists(self) -> list[str]:

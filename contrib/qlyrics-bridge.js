@@ -369,6 +369,154 @@
     return { ok: true };
   }
 
+  function readShuffleState() {
+    const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+    const state = api && (api._state || (typeof api.getState === "function" ? api.getState() : null));
+    if (!state) return null;
+    const ctx = state.context || {};
+    const meta = ctx.metadata || {};
+    const isSmart = Boolean(state.smartShuffle || meta.enhanced_context === "true");
+    const mode = isSmart ? "smart" : state.shuffle === true ? "shuffle" : "off";
+    const canSmart = Boolean(isSmart || (state.restrictions && state.restrictions.canToggleSmartShuffle));
+    return {
+      mode,
+      can_smart: canSmart,
+      context_uri: ctx.uri || "",
+    };
+  }
+
+  async function cmdGetShuffleState() {
+    const info = readShuffleState();
+    if (!info) return { ok: false, error: "No player state" };
+    return { ok: true, ...info };
+  }
+
+  async function cmdSetShuffleMode(payload) {
+    const target = String((payload && payload.mode) || "");
+    if (!["off", "shuffle", "smart"].includes(target)) {
+      return { ok: false, error: `Invalid shuffle mode: ${target}` };
+    }
+    const current = readShuffleState();
+    const canSmart = current ? current.can_smart : false;
+    const contextUri = current ? current.context_uri : "";
+
+    if (target === "smart" && !canSmart) {
+      await Spicetify.Player.setShuffle(true);
+      return { ok: true, mode: "shuffle", can_smart: false, fallback: true };
+    }
+
+    const modeNum = target === "smart" ? 2 : target === "shuffle" ? 1 : 0;
+    try {
+      const shuffleApi = Spicetify.Platform && Spicetify.Platform.ShuffleAPI;
+      if (shuffleApi && typeof shuffleApi.setShuffle === "function" && contextUri) {
+        await shuffleApi.setShuffle(contextUri, modeNum);
+        return { ok: true, mode: target, can_smart: canSmart };
+      }
+
+      const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+      const ctxPlayer = api && api._contextPlayer;
+      if (ctxPlayer && typeof ctxPlayer.setOptions === "function") {
+        const res = await ctxPlayer.setOptions({
+          shufflingContext: { value: target !== "off" },
+          modes: { context_enhancement: target === "smart" ? "RECOMMENDATION" : "NONE" },
+        });
+        if (res && typeof res.error === "number" && res.error !== 0) {
+          throw new Error(`setOptions failed: ${res.error} ${res.reasons || ""}`);
+        }
+        const isCollection = /^spotify:(?:user:[^:]+:)?collection(?::tracks)?$/.test(contextUri) || contextUri === "spotify:playlist:37i9dQZF1F5p3rmiWPIYgZ";
+        if (isCollection && typeof api.updateContext === "function" && (target === "smart" || (current && current.mode === "smart"))) {
+          try {
+            const url = target === "smart"
+              ? "context://spotify:playlist:37i9dQZF1F5p3rmiWPIYgZ?spotify-apply-lenses=enhance"
+              : `context://${contextUri}`;
+            await api.updateContext(null, { uri: contextUri, url });
+          } catch (_e) {}
+        }
+        return { ok: true, mode: target, can_smart: canSmart };
+      }
+    } catch (_err) {
+      // Fall through to plain shuffle fallback
+    }
+
+    await Spicetify.Player.setShuffle(target !== "off");
+    return {
+      ok: true,
+      mode: target === "off" ? "off" : "shuffle",
+      can_smart: false,
+      fallback: target === "smart",
+    };
+  }
+
+  async function cmdGetQueue() {
+    const q = Spicetify.Queue;
+    const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+    const state = api && (api._state || (typeof api.getState === "function" ? api.getState() : null));
+    const rawList = (q && Array.isArray(q.nextTracks) && q.nextTracks)
+      || (state && Array.isArray(state.nextTracks) && state.nextTracks)
+      || [];
+    const tracks = [];
+    for (const item of rawList) {
+      if (!item || tracks.length >= 50) continue;
+      const t = item.contextTrack || item;
+      const meta = t.metadata || item.metadata || {};
+      const uri = t.uri || "";
+      const title = meta.title || t.name || "";
+      if (!uri || !title) continue;
+      const artist = meta.artist_name || meta.artist || t.artist || "";
+      const album = meta.album_title || meta.album || t.album || "";
+      const isRec = meta.is_recommendation === true || meta.is_recommendation === "true";
+      const isQueued = item.provider === "queue" || meta.is_queued === true || meta.is_queued === "true";
+      tracks.push({
+        uri,
+        uid: t.uid || item.uid || "",
+        title,
+        artist,
+        album,
+        is_recommendation: isRec,
+        is_queued: isQueued,
+      });
+    }
+    return { ok: true, tracks };
+  }
+
+  async function cmdPlayQueueItem(payload) {
+    const uri = payload && payload.uri;
+    const uid = (payload && payload.uid) || "";
+    if (!uri) return { ok: false, error: "Missing uri" };
+    const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+    if (api && typeof api.skipToNext === "function") {
+      try {
+        await api.skipToNext({ uri, uid });
+        return { ok: true };
+      } catch (_e) {}
+    }
+    if (api && typeof api.skipTo === "function") {
+      try {
+        await api.skipTo({ uri, uid });
+        return { ok: true };
+      } catch (_e) {}
+    }
+    await Spicetify.Player.playUri(uri);
+    return { ok: true };
+  }
+
+  async function cmdRemoveQueueItem(payload) {
+    const uri = payload && payload.uri;
+    const uid = (payload && payload.uid) || "";
+    if (!uri) return { ok: false, error: "Missing uri" };
+    const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+    const items = [{ uri, uid }];
+    if (api && typeof api.removeFromQueue === "function") {
+      await api.removeFromQueue(items);
+      return { ok: true };
+    }
+    if (typeof Spicetify.removeFromQueue === "function") {
+      await Spicetify.removeFromQueue(items);
+      return { ok: true };
+    }
+    return { ok: false, error: "removeFromQueue unavailable" };
+  }
+
   async function cmdDebug() {
     const gqlKeys = (Spicetify.GraphQL && Spicetify.GraphQL.Definitions)
       ? Object.keys(Spicetify.GraphQL.Definitions).filter((k) => /search/i.test(k))
@@ -388,6 +536,11 @@
     remove_from_playlist: cmdRemoveFromPlaylist,
     delete_playlist: cmdDeletePlaylist,
     play_playlist: cmdPlayPlaylist,
+    get_shuffle_state: cmdGetShuffleState,
+    set_shuffle_mode: cmdSetShuffleMode,
+    get_queue: cmdGetQueue,
+    play_queue_item: cmdPlayQueueItem,
+    remove_queue_item: cmdRemoveQueueItem,
   };
 
   async function loop() {
