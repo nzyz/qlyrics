@@ -369,6 +369,81 @@
     return { ok: true };
   }
 
+  function readShuffleState() {
+    const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+    const state = api && (api._state || (typeof api.getState === "function" ? api.getState() : null));
+    if (!state) return null;
+    const ctx = state.context || {};
+    const meta = ctx.metadata || {};
+    const isSmart = Boolean(state.smartShuffle || meta.enhanced_context === "true");
+    const mode = isSmart ? "smart" : state.shuffle === true ? "shuffle" : "off";
+    const canSmart = Boolean(isSmart || (state.restrictions && state.restrictions.canToggleSmartShuffle));
+    return {
+      mode,
+      can_smart: canSmart,
+      context_uri: ctx.uri || "",
+    };
+  }
+
+  async function cmdGetShuffleState() {
+    const info = readShuffleState();
+    if (!info) return { ok: false, error: "No player state" };
+    return { ok: true, ...info };
+  }
+
+  async function cmdSetShuffleMode(payload) {
+    const target = String((payload && payload.mode) || "");
+    if (!["off", "shuffle", "smart"].includes(target)) {
+      return { ok: false, error: `Invalid shuffle mode: ${target}` };
+    }
+    const current = readShuffleState();
+    const canSmart = current ? current.can_smart : false;
+    const contextUri = current ? current.context_uri : "";
+
+    if (target === "smart" && !canSmart) {
+      await Spicetify.Player.setShuffle(true);
+      return { ok: true, mode: "shuffle", can_smart: false, fallback: true };
+    }
+
+    const modeNum = target === "smart" ? 2 : target === "shuffle" ? 1 : 0;
+    try {
+      const shuffleApi = Spicetify.Platform && Spicetify.Platform.ShuffleAPI;
+      if (shuffleApi && typeof shuffleApi.setShuffle === "function" && contextUri) {
+        await shuffleApi.setShuffle(contextUri, modeNum);
+        return { ok: true, mode: target, can_smart: canSmart };
+      }
+
+      const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+      const ctxPlayer = api && api._contextPlayer;
+      if (ctxPlayer && typeof ctxPlayer.setOptions === "function") {
+        await ctxPlayer.setOptions({
+          shufflingContext: { value: target !== "off" },
+          modes: { context_enhancement: target === "smart" ? "RECOMMENDATION" : "NONE" },
+        });
+        const isCollection = /^spotify:(?:user:[^:]+:)?collection$/.test(contextUri) || contextUri === "spotify:playlist:37i9dQZF1F5p3rmiWPIYgZ";
+        if (isCollection && typeof api.updateContext === "function" && (target === "smart" || (current && current.mode === "smart"))) {
+          try {
+            const url = target === "smart"
+              ? "context://spotify:playlist:37i9dQZF1F5p3rmiWPIYgZ?spotify-apply-lenses=enhance"
+              : `context://${contextUri}`;
+            await api.updateContext(null, { uri: contextUri, url });
+          } catch (_e) {}
+        }
+        return { ok: true, mode: target, can_smart: canSmart };
+      }
+    } catch (_err) {
+      // Fall through to plain shuffle fallback
+    }
+
+    await Spicetify.Player.setShuffle(target !== "off");
+    return {
+      ok: true,
+      mode: target === "off" ? "off" : "shuffle",
+      can_smart: false,
+      fallback: target === "smart",
+    };
+  }
+
   async function cmdDebug() {
     const gqlKeys = (Spicetify.GraphQL && Spicetify.GraphQL.Definitions)
       ? Object.keys(Spicetify.GraphQL.Definitions).filter((k) => /search/i.test(k))
@@ -388,6 +463,8 @@
     remove_from_playlist: cmdRemoveFromPlaylist,
     delete_playlist: cmdDeletePlaylist,
     play_playlist: cmdPlayPlaylist,
+    get_shuffle_state: cmdGetShuffleState,
+    set_shuffle_mode: cmdSetShuffleMode,
   };
 
   async function loop() {

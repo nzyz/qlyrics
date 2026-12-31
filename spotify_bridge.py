@@ -213,3 +213,11 @@ class SpotifyBridge:
 
     def play_playlist(self, playlist_uri: str, track_uri: str = "") -> dict:
         return self._call("play_playlist", {"uri": playlist_uri, "track_uri": track_uri})
+
+    def get_shuffle_state(self) -> dict:
+        return self._call("get_shuffle_state")
+
+    def set_shuffle_mode(self, mode: str) -> dict:
+        if mode not in ("off", "shuffle", "smart"):
+            return {"ok": False, "error": f"Invalid shuffle mode: {mode}"}
+        return self._call("set_shuffle_mode", {"mode": mode})

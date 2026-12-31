@@ -94,6 +94,58 @@ class TestSpotifyBridge(unittest.TestCase):
         finally:
             bridge.stop()
 
+    def test_shuffle_state_and_mode_roundtrip(self):
+        import time
+
+        bridge = SpotifyBridge(port=0)
+        self.assertTrue(bridge.start())
+        try:
+            base = f"http://127.0.0.1:{bridge.port}"
+            received = []
+            replies = [
+                {"ok": True, "mode": "smart", "can_smart": True, "context_uri": "spotify:playlist:1"},
+                {"ok": True, "mode": "shuffle", "can_smart": False, "fallback": True},
+            ]
+
+            def fake_spicetify():
+                for reply_body in replies:
+                    with urllib.request.urlopen(f"{base}/poll", timeout=5) as resp:
+                        cmd = json.loads(resp.read().decode())
+                    received.append(cmd)
+                    reply = json.dumps({"id": cmd["id"], "result": reply_body}).encode()
+                    req = urllib.request.Request(
+                        f"{base}/reply", data=reply, headers={"Content-Type": "application/json"}
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+
+            t = threading.Thread(target=fake_spicetify, daemon=True)
+            t.start()
+            for _ in range(20):
+                if bridge.is_connected():
+                    break
+                time.sleep(0.05)
+
+            state_res = bridge.get_shuffle_state()
+            set_res = bridge.set_shuffle_mode("smart")
+            t.join(timeout=3)
+
+            self.assertEqual(received[0]["action"], "get_shuffle_state")
+            self.assertEqual(received[0]["payload"], {})
+            self.assertEqual(state_res, replies[0])
+            self.assertEqual(received[1]["action"], "set_shuffle_mode")
+            self.assertEqual(received[1]["payload"], {"mode": "smart"})
+            self.assertEqual(set_res, replies[1])
+        finally:
+            bridge.stop()
+
+    def test_set_shuffle_mode_rejects_invalid_mode_and_disconnected_get(self):
+        bridge = SpotifyBridge(port=0)
+        res = bridge.set_shuffle_mode("bogus")
+        self.assertFalse(res["ok"])
+        self.assertIn("Invalid", res["error"])
+        self.assertFalse(bridge.get_shuffle_state()["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
