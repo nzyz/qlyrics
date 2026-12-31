@@ -383,6 +383,23 @@ scale.qlyrics-progress slider {
     font-size: 17px;
     color: #f0883e;
 }
+
+.qlyrics-ctrl-shuffle-btn {
+    padding: 2px 6px;
+    font-size: 14px;
+}
+
+.qlyrics-ctrl-shuffle-off {
+    color: #768390;
+}
+
+.qlyrics-ctrl-shuffle {
+    color: #f0883e;
+}
+
+.qlyrics-ctrl-smart {
+    color: #ffa657;
+}
 """
 
 SEP = "\x1f"
@@ -407,6 +424,12 @@ def trackid_to_spotify_uri(track_id: str) -> str:
     if "/com/spotify/track/" in tid:
         return "spotify:track:" + tid.split("/com/spotify/track/", 1)[1].strip("/")
     return ""
+
+
+def next_shuffle_mode(current: str, source: str, player: str, can_smart: bool) -> str:
+    if source == "mpris" and player == "spotify" and can_smart:
+        return {"off": "shuffle", "shuffle": "smart", "smart": "off"}.get(current, "shuffle")
+    return "off" if current in ("shuffle", "smart") else "shuffle"
 
 
 def run_playerctl(*args: str, timeout: float = 1.5) -> str | None:
@@ -515,6 +538,12 @@ class QLyricsWindow(Gtk.Window):
         self._sp_search_gen = 0
         self._library: list[dict] | None = None
         self._library_loading = False
+        self._shuffle_mode = "off"
+        self._can_smart_shuffle = False
+        self._shuffle_gen = 0
+        self._shuffle_poll_inflight = False
+        self._shuffle_poll_counter = 0
+        self._shuffle_tooltip_override = ""
 
         self._build_ui()
         self.connect("key-press-event", self._on_key_press)
@@ -819,6 +848,15 @@ class QLyricsWindow(Gtk.Window):
         next_btn.connect("clicked", lambda *_: self._transport("next"))
         btns.pack_start(next_btn, False, False, 0)
 
+        self._shuffle_btn = Gtk.Button(label="󰒟")
+        self._shuffle_btn.set_can_focus(False)
+        self._shuffle_btn.get_style_context().add_class("qlyrics-ctrl")
+        self._shuffle_btn.get_style_context().add_class("qlyrics-ctrl-shuffle-btn")
+        self._shuffle_btn.get_style_context().add_class("qlyrics-ctrl-shuffle-off")
+        self._shuffle_btn.set_tooltip_text("Shuffle: Off (click to shuffle)")
+        self._shuffle_btn.connect("clicked", self._on_shuffle_clicked)
+        btns.pack_start(self._shuffle_btn, False, False, 0)
+
         right_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self._total_lbl = Gtk.Label(label="0:00")
         self._total_lbl.set_xalign(1)
@@ -900,6 +938,105 @@ class QLyricsWindow(Gtk.Window):
             self._mpd.command(f"seekcur {target:.2f}")
         else:
             run_playerctl("position", f"{target:.2f}")
+
+    def _update_shuffle_ui(self) -> None:
+        ctx = self._shuffle_btn.get_style_context()
+        for cls in ("qlyrics-ctrl-shuffle-off", "qlyrics-ctrl-shuffle", "qlyrics-ctrl-smart"):
+            ctx.remove_class(cls)
+        if self._shuffle_mode == "smart":
+            self._shuffle_btn.set_label("󰒟󰓎")
+            ctx.add_class("qlyrics-ctrl-smart")
+            tip = "Smart Shuffle: On (click to turn off)"
+        elif self._shuffle_mode == "shuffle":
+            self._shuffle_btn.set_label("󰒟")
+            ctx.add_class("qlyrics-ctrl-shuffle")
+            if self._active_source == "mpris" and self._active_player == "spotify" and self._can_smart_shuffle:
+                tip = "Shuffle: On (click for Smart Shuffle)"
+            else:
+                tip = "Shuffle: On (click to turn off)"
+        else:
+            self._shuffle_btn.set_label("󰒟")
+            ctx.add_class("qlyrics-ctrl-shuffle-off")
+            tip = "Shuffle: Off (click to shuffle)"
+        if self._shuffle_tooltip_override:
+            tip = self._shuffle_tooltip_override
+        self._shuffle_btn.set_tooltip_text(tip)
+
+    def _on_shuffle_clicked(self, *_args) -> None:
+        self._shuffle_gen += 1
+        gen = self._shuffle_gen
+        source = self._active_source
+        player = self._active_player
+        target = next_shuffle_mode(self._shuffle_mode, source, player, self._can_smart_shuffle)
+        self._shuffle_tooltip_override = ""
+        self._shuffle_mode = target
+        self._update_shuffle_ui()
+
+        def worker() -> None:
+            if source == "mpd":
+                ok = self._mpd.set_random(target != "off")
+                if not ok:
+                    GLib.idle_add(self._apply_shuffle_reply, gen, {"ok": False}, source)
+            elif source == "mpris" and player == "spotify":
+                if self._spotify.is_connected():
+                    res = self._spotify.set_shuffle_mode(target)
+                    GLib.idle_add(self._apply_shuffle_reply, gen, res, source)
+                else:
+                    run_playerctl("shuffle", "On" if target != "off" else "Off")
+            else:
+                run_playerctl("shuffle", "On" if target != "off" else "Off")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_shuffle_reply(self, gen: int, res: dict, source: str) -> bool:
+        if gen != self._shuffle_gen or not res.get("ok"):
+            return False
+        mode = res.get("mode")
+        if mode in ("off", "shuffle", "smart"):
+            self._shuffle_mode = mode
+        if source == "mpris" and "can_smart" in res:
+            self._can_smart_shuffle = bool(res.get("can_smart"))
+        if res.get("fallback"):
+            self._shuffle_tooltip_override = "Smart Shuffle unavailable here — using Shuffle"
+        else:
+            self._shuffle_tooltip_override = ""
+        self._update_shuffle_ui()
+        return False
+
+    def _poll_spotify_shuffle_async(self) -> None:
+        if self._shuffle_poll_inflight or not self._spotify.is_connected():
+            return
+        self._shuffle_poll_inflight = True
+        gen = self._shuffle_gen
+
+        def worker() -> None:
+            try:
+                res = self._spotify.get_shuffle_state()
+                GLib.idle_add(self._on_spotify_shuffle_polled, gen, res)
+            finally:
+                GLib.idle_add(self._clear_shuffle_poll_flag)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _clear_shuffle_poll_flag(self) -> bool:
+        self._shuffle_poll_inflight = False
+        return False
+
+    def _on_spotify_shuffle_polled(self, gen: int, res: dict) -> bool:
+        if gen != self._shuffle_gen or not res.get("ok"):
+            return False
+        mode = res.get("mode")
+        can_smart = bool(res.get("can_smart"))
+        changed = (mode in ("off", "shuffle", "smart") and mode != self._shuffle_mode) or (
+            can_smart != self._can_smart_shuffle
+        )
+        if mode in ("off", "shuffle", "smart"):
+            self._shuffle_mode = mode
+        self._can_smart_shuffle = can_smart
+        if changed:
+            self._shuffle_tooltip_override = ""
+            self._update_shuffle_ui()
+        return False
 
     # --- Page switching & song chooser ---
 
@@ -1949,6 +2086,10 @@ class QLyricsWindow(Gtk.Window):
                 self._play_btn.set_label("󰐊")
                 self._progress.set_range(0, 1)
                 self._progress.set_value(0)
+                self._shuffle_mode = "off"
+                self._can_smart_shuffle = False
+                self._shuffle_tooltip_override = ""
+                self._update_shuffle_ui()
                 self._show_status("Nothing playing")
             return True
 
@@ -1959,10 +2100,26 @@ class QLyricsWindow(Gtk.Window):
         status = state["status"]
         self._play_btn.set_label("󰏤" if status == "Playing" else "󰐊")
 
+        if self._active_source == "mpd":
+            mpd_mode = "shuffle" if state.get("random") else "off"
+            if mpd_mode != self._shuffle_mode or self._can_smart_shuffle:
+                self._shuffle_mode = mpd_mode
+                self._can_smart_shuffle = False
+                self._shuffle_tooltip_override = ""
+                self._update_shuffle_ui()
+        elif self._active_source == "mpris" and self._active_player == "spotify":
+            self._shuffle_poll_counter += 1
+            if self._shuffle_poll_counter >= 8:
+                self._shuffle_poll_counter = 0
+                self._poll_spotify_shuffle_async()
+
         key = (state["source"], state["artist"], state["title"], state["album"])
         if key != self._track_key:
             self._track_key = key
             self._generation += 1
+            self._shuffle_poll_counter = 0
+            if self._active_source == "mpris" and self._active_player == "spotify":
+                self._poll_spotify_shuffle_async()
             self._title_lbl.set_text(state["title"])
             sub_parts = [p for p in (state["artist"], state["album"]) if p]
             if state["source"] == "mpd":
