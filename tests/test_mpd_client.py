@@ -97,6 +97,27 @@ class TestMPDClient(unittest.TestCase):
         self.assertEqual(mpd_client.sanitize_playlist_name(".\n"), "")
         self.assertEqual(mpd_client.sanitize_playlist_name("Mix\r\nrm all"), "Mixrm all")
 
+    def test_parse_state_includes_random(self):
+        song_raw = "file: a/b.flac\nTitle: Song\nOK\n"
+        on = mpd_client.parse_state("state: play\nrandom: 1\nOK\n", song_raw)
+        self.assertTrue(on["random"])
+        off = mpd_client.parse_state("state: play\nrandom: 0\nOK\n", song_raw)
+        self.assertFalse(off["random"])
+        missing = mpd_client.parse_state("state: play\nOK\n", song_raw)
+        self.assertFalse(missing["random"])
+
+    def test_set_random_sends_command(self):
+        client = mpd_client.MPDClient()
+        sent = []
+        client.command = lambda *args: (sent.append(args), "OK\n")[1]
+        self.assertTrue(client.set_random(True))
+        self.assertTrue(client.set_random(False))
+        self.assertEqual(sent, [("random 1",), ("random 0",)])
+        client.command = lambda *args: "ACK [50@0] {} fail\n"
+        self.assertFalse(client.set_random(True))
+        client.command = lambda *args: None
+        self.assertFalse(client.set_random(False))
+
 
 if __name__ == "__main__":
     unittest.main()

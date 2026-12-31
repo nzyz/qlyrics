@@ -135,6 +135,7 @@ def parse_state(status_raw: str, song_raw: str) -> dict | None:
         "art_url": "",
         "file": fpath,
         "source": "mpd",
+        "random": status_map.get("random") == "1",
     }
 
 
@@ -214,6 +215,10 @@ class MPDClient:
         cmds.append(f"play {idx}")
         cmds.append("command_list_end")
         resp = self.command(*cmds)
+        return resp is not None and not resp.startswith("ACK ")
+
+    def set_random(self, enabled: bool) -> bool:
+        resp = self.command(f"random {1 if enabled else 0}")
         return resp is not None and not resp.startswith("ACK ")
 
     def list_playlists(self) -> list[str]:
